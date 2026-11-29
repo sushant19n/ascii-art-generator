@@ -13,10 +13,10 @@ Convert any photo into ASCII art, right in your browser.
 3. Adjust the sliders until it looks good
 
 ## Live demo
-https://YOUR-USERNAME.github.io/REPOSITORY-NAME/
+https://sushant19n.github.io/ascii-art-generator/
 
 ## Built with
 HTML, CSS, JavaScript (Canvas)
 
 ## Made by
-Your Name
+Sushant Yadav
