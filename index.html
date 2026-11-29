@@ -2,34 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Image to ASCII v2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Living ASCII Portrait</title>
 <style>
-  body { margin: 0; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); box-sizing: border-box; background: #101010; color: #f2f2f2; font-family: sans-serif; text-align: center; }
-  .bar { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; align-items: center; padding: 14px; }
-  label { font-size: 14px; }
-  canvas { max-width: 100%; height: auto; }
+  html, body { margin: 0; height: 100%; background: #101010; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .bar { position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+         background: rgba(38,38,38,.9); color: #f2f2f2; font: 13px sans-serif; padding: 8px 12px; border-radius: 6px; }
+  .bar label { cursor: pointer; }
+  input[type=file] { display: none; }
+  .pick { background: #3a3a3a; padding: 5px 10px; border-radius: 4px; }
 </style>
 </head>
 <body>
 <div class="bar">
-  <input type="file" id="file" accept="image/*">
-  <label>Detail <input type="range" id="cols" min="80" max="360" value="240"></label>
-  <label>Contrast <input type="range" id="gamma" min="0.4" max="2.2" step="0.1" value="1.0"></label>
-  <label>Sharpness <input type="range" id="sharp" min="0" max="4" step="0.25" value="1.5"></label>
-  <label><input type="checkbox" id="color" checked> Colour</label>
-  <label><input type="checkbox" id="invert"> Invert</label>
+  <label class="pick">Photo chuno <input type="file" id="file" accept="image/*"></label>
+  <label>Detail <input type="range" id="detail" min="3" max="9" step="1" value="4"></label>
+  <label>Sharpness <input type="range" id="sharp" min="0" max="4" step="0.25" value="2"></label>
+  <label>Contrast <input type="range" id="gamma" min="0.5" max="2" step="0.1" value="1.1"></label>
 </div>
-<canvas id="out" width="10" height="10"></canvas>
-<p style="font-size:13px;opacity:.7">Phone par save karne ke liye result ko long-press karo.</p>
+<canvas id="c"></canvas>
 
 <script>
-// dark -> bright (70 levels)
+// dark -> bright, 70 levels
 const RAMP = " .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
-const FS = 10;
+const R = 80;                                    // mouse ka asar (px)
+const STY = Array.from({ length: 12 }, (_, i) => `rgba(245,245,245,${(i + 1) / 12})`);
 const $ = id => document.getElementById(id);
-const out = $("out"), octx = out.getContext("2d");
-let img = null;
+
+const cv = $("c"), ctx = cv.getContext("2d");
+let W, H, img = null, cells = [], t0 = 0, CW = 4, CH = 6;
+const mouse = { x: -9999, y: -9999 };
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (img) build(true);
+}
+addEventListener("resize", resize);
+addEventListener("mousemove", e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+addEventListener("touchmove", e => { mouse.x = e.touches[0].clientX; mouse.y = e.touches[0].clientY; }, { passive: true });
+addEventListener("touchend", () => { mouse.x = mouse.y = -9999; });
+addEventListener("dblclick", () => { t0 = performance.now(); });   // double click = animation dobara
 
 $("file").addEventListener("change", e => {
   const f = e.target.files[0];
@@ -37,55 +53,53 @@ $("file").addEventListener("change", e => {
   const rd = new FileReader();
   rd.onload = () => {
     const im = new Image();
-    im.onload = () => { img = im; render(); };
+    im.onload = () => { img = im; build(false); };
     im.src = rd.result;
   };
   rd.readAsDataURL(f);
 });
-["cols", "gamma", "sharp", "color", "invert"].forEach(id => $(id).addEventListener("input", render));
+["detail", "sharp", "gamma"].forEach(id => $(id).addEventListener("input", () => img && build(true)));
 
-// simple box blur (unsharp mask ke liye)
-function blur(src, w, h, r) {
+function blur(src, w, h, r) {                    // box blur (sharpening ke liye)
   const tmp = new Float32Array(w * h), dst = new Float32Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let s = 0, n = 0;
-    for (let k = -r; k <= r; k++) { const xx = x + k; if (xx >= 0 && xx < w) { s += src[y * w + xx]; n++; } }
-    tmp[y * w + x] = s / n;
+    for (let k = -r; k <= r; k++) { const xx = x + k; if (xx >= 0 && xx < w) { s += src[y*w+xx]; n++; } }
+    tmp[y*w+x] = s / n;
   }
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let s = 0, n = 0;
-    for (let k = -r; k <= r; k++) { const yy = y + k; if (yy >= 0 && yy < h) { s += tmp[yy * w + x]; n++; } }
-    dst[y * w + x] = s / n;
+    for (let k = -r; k <= r; k++) { const yy = y + k; if (yy >= 0 && yy < h) { s += tmp[yy*w+x]; n++; } }
+    dst[y*w+x] = s / n;
   }
   return dst;
 }
 
-function render() {
-  if (!img) return;
-  const cols = +$("cols").value, gamma = +$("gamma").value, sharp = +$("sharp").value;
-  const useColor = $("color").checked, invert = $("invert").checked;
+function build(keepTime) {
+  CW = +$("detail").value;                       // chhota cell = zyada detail
+  CH = Math.round(CW * 1.5);
+  const sharp = +$("sharp").value, gamma = +$("gamma").value;
 
-  octx.font = FS + "px 'Courier New', monospace";
-  const cw = octx.measureText("M").width, ch = FS;
-  const rows = Math.round(cols * (img.height / img.width) * (cw / ch));
-
-  // 1. chhota karo
-  const small = document.createElement("canvas");
-  small.width = cols; small.height = rows;
-  const sctx = small.getContext("2d", { willReadFrequently: true });
-  sctx.imageSmoothingQuality = "high";
-  sctx.drawImage(img, 0, 0, cols, rows);
-  const d = sctx.getImageData(0, 0, cols, rows).data;
+  // 1. photo ko screen mein fit karo, phir cols x rows pixels mein chhota karo
+  const s = Math.min(W / img.width, H / img.height);
+  const cols = Math.floor(img.width * s / CW), rows = Math.floor(img.height * s / CH);
+  const ox = (W - cols * CW) / 2, oy = (H - rows * CH) / 2;
+  const sm = document.createElement("canvas");
+  sm.width = cols; sm.height = rows;
+  const sx = sm.getContext("2d", { willReadFrequently: true });
+  sx.imageSmoothingQuality = "high";
+  sx.drawImage(img, 0, 0, cols, rows);
+  const d = sx.getImageData(0, 0, cols, rows).data;
 
   // 2. brightness
   const n = cols * rows;
-  let g = new Float32Array(n);
+  const g = new Float32Array(n);
   for (let i = 0; i < n; i++) g[i] = 0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2];
 
-  // 3. sharpen (unsharp mask): edges (aankh, hair, haath) ubharti hain
+  // 3. sharpen: aankhein, hair, edges ubharti hain (detail clear)
   if (sharp > 0) {
     const b = blur(g, cols, rows, 2);
-    for (let i = 0; i < n; i++) g[i] = g[i] + sharp * (g[i] - b[i]);
+    for (let i = 0; i < n; i++) g[i] += sharp * (g[i] - b[i]);
   }
 
   // 4. auto-contrast (2% - 98%)
@@ -93,35 +107,59 @@ function render() {
   const lo = sorted[Math.floor(n * 0.02)], hi = sorted[Math.floor(n * 0.98)];
   const span = Math.max(hi - lo, 1);
 
-  // 5. draw
-  out.width = Math.ceil(cols * cw); out.height = rows * ch;
-  octx.fillStyle = "#101010";
-  octx.fillRect(0, 0, out.width, out.height);
-  octx.font = FS + "px 'Courier New', monospace";
-  octx.textBaseline = "top";
-  octx.fillStyle = "#f2f2f2";
-
-  for (let y = 0; y < rows; y++) {
-    let line = "";
-    for (let x = 0; x < cols; x++) {
-      const i = y * cols + x;
-      let v = Math.min(1, Math.max(0, (g[i] - lo) / span));
-      v = Math.pow(v, gamma);
-      if (invert) v = 1 - v;
-      const c = RAMP[Math.min(RAMP.length - 1, Math.floor(v * RAMP.length))];
-      if (useColor) {
-        // original rang ko vivid banao, brightness character se aati hai
-        const r = d[i*4], gr = d[i*4+1], bl = d[i*4+2];
-        const m = Math.max(r, gr, bl, 1);
-        octx.fillStyle = `rgb(${r/m*255|0},${gr/m*255|0},${bl/m*255|0})`;
-        if (c !== " ") octx.fillText(c, x * cw, y * ch);
-      } else {
-        line += c;
-      }
-    }
-    if (!useColor) octx.fillText(line, 0, y * ch);
+  // 5. har character ek cell
+  cells = [];
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    let v = Math.min(1, Math.max(0, (g[y * cols + x] - lo) / span));
+    v = Math.pow(v, gamma);
+    if (v < 0.05) continue;
+    cells.push({
+      hx: ox + x * CW, hy: oy + y * CH,
+      base: Math.max(1, Math.floor(v * (RAMP.length - 1))), v,
+      dx: 0, dy: 0, vx: 0, vy: 0,
+      delay: (y / rows) * 3 + Math.random() * 0.8,
+      ph: Math.random() * 6.28
+    });
   }
+  if (!keepTime) t0 = performance.now();
 }
+
+function frame(now) {
+  const t = (now - t0) / 1000;
+  ctx.fillStyle = "#101010";
+  ctx.fillRect(0, 0, W, H);
+  ctx.font = CH + "px 'Courier New', monospace";
+  ctx.textBaseline = "top";
+
+  for (const c of cells) {
+    const p = Math.min(1, Math.max(0, (t - c.delay) / 0.9));
+    if (p <= 0) continue;
+    const e = 1 - Math.pow(1 - p, 3);
+
+    const mx = c.hx + c.dx - mouse.x, my = c.hy + c.dy - mouse.y;
+    const d2 = mx * mx + my * my;
+    if (d2 < R * R) {
+      const dist = Math.sqrt(d2) || 1, f = (1 - dist / R) * 3;
+      c.vx += mx / dist * f; c.vy += my / dist * f;
+    }
+    c.vx += -c.dx * 0.08; c.vy += -c.dy * 0.08;
+    c.vx *= 0.86; c.vy *= 0.86;
+    c.dx += c.vx; c.dy += c.vy;
+
+    // halka shimmer: kabhi-kabhi hi character badalta hai (detail kharab na ho)
+    const s = Math.sin(t * 1.8 + c.ph);
+    let idx = c.base + (s > 0.9 ? 1 : s < -0.9 ? -1 : 0);
+    idx = Math.max(1, Math.min(RAMP.length - 1, idx));
+
+    const a = e * (0.7 + 0.3 * c.v);             // dim cells bhi saaf dikhein
+    ctx.fillStyle = STY[Math.min(11, Math.floor(a * 12))];
+    ctx.fillText(RAMP[idx], c.hx + c.dx, c.hy + c.dy - (1 - e) * 40);
+  }
+  requestAnimationFrame(frame);
+}
+
+resize();
+requestAnimationFrame(frame);
 </script>
 </body>
 </html>
